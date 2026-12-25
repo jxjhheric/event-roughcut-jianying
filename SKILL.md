@@ -79,12 +79,17 @@ Do **not** select final in/out points solely from 4–6 sparse thumbnails—long
 1. **Pass 1 — Chapter Mapping**:
    - Group accepted clips by rundown chapters using `creation_time` order and contact sheets.
    - Check off every **Theme Visual Anchor** from Stage 0 against candidate clips. If a required person, plaque, or action is missing from initial thumbnails, mark those clips for dense inspection.
-2. **Pass 2 — Dense Frame Verification (Mandatory for Selected Main-Track Clips)**:
-   - For every candidate clip (especially clips >8s, speeches, and core ceremonies), inspect a dense frame strip (approx. `1–2 fps` across candidate windows via `ffmpeg` / OpenCV) and verify **four strict criteria** for the exact `[source_start_ms, source_start_ms + source_duration_ms]` window:
-     1. **Thematic & Subject Accuracy (主题与人物精准匹配)**: Confirm the exact named speaker, logo/plaque legibility, or equipment detail is clearly visible and unobstructed. Never infer speaker identity from filename order alone.
-     2. **Action Completeness (核心动作完整闭环)**: Ritual shots (揭牌、授牌、佩戴、交接) must capture the complete arc (`起势 -> 动作峰值 -> 定格/掌声`), never cutting mid-gesture.
-     3. **Motion Stability (稳定性与运镜筛选)**: Avoid sudden handheld bumps, whip-pans, start/stop camera shake (keep >=200–500ms margin from clip edges when possible), and focus hunting. Prefer locked shots or smooth intentional push/pan motion.
-     4. **Clean Composition (无遮挡干扰)**: Reject ranges where bystanders, backs of heads, or other cameras walk across the foreground blocking the subject.
+2. **Pass 2 — Quantitative Screening + Dense Frame Verification (Mandatory for Selected Main-Track Clips)**:
+   - Do **not** rely on ingest-time whole-clip median sharpness or sparse thumbnails. Within each candidate clip, slide candidate windows and compute per-window stability & sharpness metrics with OpenCV (`pyramid` / Farneback or sparse Lucas–Kanade optical flow on a downscaled grayscale frame):
+     - **Motion metrics**: median optical-flow displacement speed (`spd_med`), 95th-percentile speed (`spd_p95`), acceleration p95 (`acc_p95`), and camera direction coherence. Reject whip-pans (`甩镜`, high `spd_med`/`spd_p95` or brief violent spikes), sudden handheld bumps (`acc_max` spikes), and start/stop shake.
+     - **Sharpness metrics**: mean/median Laplacian variance (`lap_abs`) and relative retention against the clip's sharp baseline (`lap_min_rel = min_lap_in_window / clip_sharp_lap`). Reject chronically soft/out-of-focus source clips outright (whole-file median Laplacian far below clear peers), and reject windows whose sharpness drops mid-segment (`lap_min_rel < ~0.85–0.90` or sudden focus-hunting dips) or end on a defocus/black box interior.
+     - Trim out the first/last unstable or defocus settling frames of each camera move so only the steady, sharp plateau is used.
+   - For **every** locked main-track window, inspect a dense frame strip of **at least 5 evenly spaced frames (head, 25%, 50%, 75%, tail — or denser for <=1.5s shots)** via OpenCV / `ffmpeg`, and verify **five strict criteria** for the exact `[source_start_ms, source_start_ms + source_duration_ms]` interval:
+     1. **Thematic & Subject Accuracy (主题与人物精准匹配)**: Confirm the exact named speaker, logo/plaque legibility, or equipment detail is clearly visible and unobstructed. Never infer speaker identity from filename order alone. Double-check shot-scale labels (`wide`/`medium`/`closeup`) match what is actually framed.
+     2. **Action Completeness (核心动作完整闭环)**: Ritual shots (揭牌、授牌、佩戴、交接) must capture the complete arc (`起势 -> 动作峰值 -> 定格/微笑`), and interactive/game actions (戴头盔、钻箱探头与缩回、开箱查看) must preserve their micro-closure. Reject truncated states: hands already dropping after the raised-hand peak, a gesture cut mid-way, or an incomplete camera move.
+     3. **Motion Stability (稳定性与运镜筛选)**: Confirm visually what the metrics flagged—no whip-pans, handheld bumps, or start/stop shake. Prefer locked tripod shots or smooth, complete push/pan motions with >=200–500ms margin from clip edges when possible.
+     4. **Sharp & Focus-Stable Throughout (全程清晰不虚焦)**: Verify legibility (signage text, faces, prop details) at full resolution on the strip frames, not just thumbnail brightness—especially for school nameplates, plaques, and PPT props.
+     5. **Clean Composition (无遮挡与干扰边界)**: Reject ranges where bystanders, backs of heads, foreground hands, or other cameras cross in and block the key subject/prop. Check the **tail frame explicitly** for late intrusions (e.g., a head entering near the end of a demo—cut before the intrusion timestamp). Avoid shooting the inside of an opaque box/prop (dark/empty dead frames).
 
 ### Stage 4: Editorial Architecture, Beat-Synced EDL & Validation
 
@@ -97,6 +102,8 @@ Build `<WORK_DIR>/roughcut_edl.json` strictly following `references/edl_schema.m
   - Never place consecutive shots from the exact same camera angle and shot scale back-to-back.
   - Pair speech segments with **Speaker Medium/Close-up → Audience/Leader Reaction (`反打`) or Stage Wide**.
   - Build micro-sequences in activity/tour chapters: `环境互动全景 → 操作/交流中景 → 徽章/装备/神态特写`.
+  - **Zero Source Overlap & Setup Uniqueness (同源区间零重叠与机位去重)**: Programmatically assert that for each `clip_id`, all main-track `[source_start_ms, source_start_ms + source_duration_ms)` ranges are pairwise non-overlapping. Avoid repeatedly cutting back to the same tripod setup/framing across different chapters unless it shows a genuinely distinct action; if several source files cover the identical static speaker setup, use only the strongest 1–2 windows and vary with audience reactions, props, and close-ups. Also order a multi-shot demo/game sequence in **causal/chronological action order** (e.g., prop wide → participant experience → operator reveal/check → closing explanation) so the audience can follow cause and effect.
+  - **Final Visual Storyboard Check**: Before or after draft build, extract the midpoint (and if in doubt, head/tail) frame of every locked main-track segment into a numbered storyboard grid and inspect it once for composition, sharpness, label accuracy, and repeated angles.
 - **Thematic Closing Anchor (强主题落点收尾)**: Always end on a resonant closing image (collective group photo with plaque/banner, applause, team salute, or hero emblem) timed to the BGM outro—never end mid-walk or on a random transition shot.
 
 #### 2. Musical Phrasing & Frame-Grid Alignment (乐句呼吸与帧网格对齐)
@@ -104,8 +111,8 @@ Build `<WORK_DIR>/roughcut_edl.json` strictly following `references/edl_schema.m
   - Low energy (`intro`, `outro`): **4 or 8 beats** (~2.0s–4.5s)
   - Medium energy (`build`): **2 or 4 beats** (~1.2s–2.5s)
   - High energy (`climax`): **1 or 2 beats** (~0.5s–1.5s)
-- **Frame-Grid Snap (工程帧对齐)**: Round every `source_start_ms`, `source_duration_ms`, `target_start_ms`, and `target_duration_ms` to exact integer multiples of the canvas frame duration (`round(ms / frame_ms) * frame_ms`, e.g., multiples of `40ms` at 25fps) while keeping cuts within `<= 40–60ms` of target beats. Maintain `source_duration_ms == target_duration_ms` and contiguous `main_track` timing (`next.target_start_ms == prev.target_start_ms + prev.target_duration_ms`).
-- **Backup Track**: Place clean runner-up angles (e.g. alternate speech framing or extra B-roll) in `backup_track` so the human editor can swap effortlessly in JianyingPro.
+- **Frame-Grid Snap (工程帧对齐)**: Round every `source_start_ms`, `source_duration_ms`, `target_start_ms`, and `target_duration_ms` to exact integer multiples of the canvas frame duration (`round(ms / frame_ms) * frame_ms`, e.g., multiples of `40ms` at 25fps) while keeping cuts within `<= 40–60ms` of target beats. Whenever possible, choose beat subdivisions that are themselves exact integer multiples of the frame duration (e.g., at 25fps + 100 BPM, `600ms` or `1200ms` shot lengths satisfy both the 600ms beat grid and the 40ms frame grid with 0ms offset). Maintain `source_duration_ms == target_duration_ms` and contiguous `main_track` timing (`next.target_start_ms == prev.target_start_ms + prev.target_duration_ms`).
+- **Backup Track**: Record clean runner-up angles (e.g. alternate speech framing or extra B-roll) in the EDL's `backup_track` (with non-overlapping target ranges) for editorial reference. However, `03_build_jianying_draft.py` places `backup_video` **above** `main_video`, so overlapping backup segments **visually cover and replace the main picture in JianyingPro preview/export**. For a clean, directly previewable revision, build with `--skip-backup-track` (and `--skip-chapter-markers` if the user wants no editorial text overlays on screen).
 
 #### 3. Validate Before Exporting
 
@@ -133,12 +140,16 @@ python scripts/03_build_jianying_draft.py \
 
 Post-build verification before reporting completion:
 - Confirm the generated draft folder contains `draft_content.json` and `draft_meta_info.json`, all referenced media and BGM paths exist and use Windows paths (`D:\...`), and total timeline duration / BGM fade-out match cleanly.
+- Verify in `draft_content.json` that `main_video` `target_timerange` values are contiguous from `0` with exact requested total microseconds, every `source_timerange`/`target_timerange` start and duration is an integer multiple of the frame duration in microseconds (e.g. `40000` at 25fps), muted video segments have `volume == 0`, and when BGM is omitted (`"bgm": {}`) there are no BGM audio segments/materials.
 - If the raw clips were shot in a Log/flat profile, remind the user (or note whether a Rec.709 conversion/LUT is recommended) so colors match broadcast standards.
 - Remind the user to restart JianyingPro (or enter and exit an existing draft) if the new draft does not immediately refresh in the home list.
 
 ## Gotchas
 
 - **Sparse Contact-Sheet Blind Spots**: 4–6 thumbnails per clip cannot reliably catch brief foreground obstructions, mid-clip whip-pans, or distinguish two different speakers on the same stage. Always verify selected ranges with dense frames before locking the EDL.
+- **Whole-Clip Median Sharpness Illusion**: A clip with a decent average Laplacian score can still contain 1–3s of severe defocus, focus hunting, or dark interior framing, and vice versa. Score sharpness and optical-flow stability **per candidate window** (`lap_min_rel`, `spd_p95`, `acc_p95`), then verify 5-frame strips at native sharpness.
+- **Half-Action Traps**: In Q&A or demo footage, the best pose (hands raised, strap tightened, head peeking out) often lasts only ~1–1.5s before hands drop or heads withdraw awkwardly. Find the exact peak sub-window rather than padding to a longer generic duration, and cut strictly before late foreground intrusions.
+- **Backup Track Covers Main Track**: Because `backup_video` sits above `main_video`, leaving overlapping backup clips enabled makes JianyingPro play the runner-up shots instead of your curated main track. Use `--skip-backup-track` on clean revision drafts.
 - **Frame Rounding Drift**: Unaligned millisecond timestamps (e.g. `1231ms` on a `25fps` timeline) can cause subtle 1-frame gaps or rounding drift inside JianyingPro. Always snap EDL timestamps to the canvas frame grid (`40ms` for 25fps, `33/34ms` for 30fps).
 - **WSL vs Windows Paths**: JianyingPro on Windows requires Windows paths (`F:\...`) inside `draft_content.json`. Under WSL, `03_build_jianying_draft.py` converts `/mnt/<drive>/...` automatically in `--path-mode auto`; under native Windows Python, pass `--path-mode native` or standard Windows paths and double-check backslash escaping in JSON.
 - **JianyingPro Draft Lock**: If JianyingPro currently has a draft open, overwriting its folder may conflict with lock files or auto-save. Write to a new draft name (e.g. `_精剪版`) or ensure JianyingPro is closed first.
